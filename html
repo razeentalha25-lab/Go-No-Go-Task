@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Go/No-Go Task</title>
+    <style>
+        body { font-family: Arial, sans-serif; text-align: center; background-color: #f4f4f9; padding: 50px; }
+        #stimulus { width: 200px; height: 200px; border-radius: 50%; margin: 40px auto; display: none; }
+        .go { background-color: #2ecc71; } /* Green */
+        .nogo { background-color: #e74c3c; } /* Red */
+        button { padding: 12px 24px; font-size: 18px; cursor: pointer; background: #3498db; color: white; border: none; border-radius: 5px; }
+        #instructions { max-width: 600px; margin: 0 auto 20px auto; line-height: 1.6; }
+        #plot-container { max-width: 750px; margin: 30px auto; display: none; }
+        #plot-container svg { width: 100%; height: auto; background: white; border: 1px solid #ddd; border-radius: 8px; }
+        #plot-summary { margin-bottom: 10px; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+    <h1>Cognitive Control Test</h1>
+    <div id="instructions">
+        <p><strong>Instructions:</strong> Press the <strong>SPACEBAR</strong> as fast as you can when the circle turns <span style="color:#2ecc71">GREEN</span> (Go).</p>
+        <p>Do <strong>NOT</strong> press anything when the circle turns <span style="color:#e74c3c">RED</span> (No-Go).</p>
+    </div>
+    
+    <button id="start-btn" onclick="startTask()">Start Task</button>
+    <div id="stimulus"></div>
+
+    <div id="plot-container">
+        <div id="plot-summary"></div>
+        <svg id="ols-plot" viewBox="0 0 700 400" role="img" aria-label="OLS regression plot"></svg>
+    </div>
+
+    <script>
+        let trials = [];
+        let currentTrial = 0;
+        const totalTrials = 10; // Keep it short for testing; increase to 30+ later
+        let stimTimeout, trialStartTime, activeTrialType;
+        let responded = false;
+
+        const stimulusElement = document.getElementById('stimulus');
+        const startButton = document.getElementById('start-btn');
+
+        function startTask() {
+            startButton.style.display = 'none';
+            document.getElementById('plot-container').style.display = 'none';
+            trials = [];
+            currentTrial = 0;
+            nextTrial();
+        }
+
+        function nextTrial() {
+            responded = false;
+            stimulusElement.style.display = 'none';
+            
+            if (currentTrial >= totalTrials) {
+                endTask();
+                return;
+            }
+
+            // 70% chance of Go (Green), 30% chance of No-Go (Red)
+            activeTrialType = Math.random() < 0.7 ? 'Go' : 'No-Go';
+            
+            // Random delay between 1.5 to 3 seconds before showing the circle
+            let delay = Math.floor(Math.random() * 1500) + 1500; 
+            
+            setTimeout(() => {
+                stimulusElement.className = activeTrialType === 'Go' ? 'go' : 'nogo';
+                stimulusElement.style.display = 'block';
+                trialStartTime = performance.now();
+                
+                // Automatically move to next trial if player doesn't respond in 1 second
+                stimTimeout = setTimeout(() => {
+                    if (!responded) {
+                        recordData('Timeout', activeTrialType, 0);
+                        currentTrial++;
+                        nextTrial();
+                    }
+                }, 1000);
+            }, delay);
+        }
+
+        // Listen for the spacebar press
+        window.addEventListener('keydown', (event) => {
+            if (event.code === 'Space' && stimulusElement.style.display === 'block' && !responded) {
+                responded = true;
+                clearTimeout(stimTimeout);
+                let rt = Math.round(performance.now() - trialStartTime);
+                
+                let accuracy = activeTrialType === 'Go' ? 'Correct Go' : 'False Alarm Error';
+                recordData(accuracy, activeTrialType, rt);
+                
+                currentTrial++;
+                setTimeout(nextTrial, 500); // 500ms pause before setting up the next cue
+            }
+        });
+
+        function recordData(accuracy, type, rt) {
+            // If they correctly avoided pressing on a No-Go timeout
+            if (accuracy === 'Timeout' && type === 'No-Go') {
+                accuracy = 'Correct Inhibition';
+            }
+            trials.push({ trial: currentTrial + 1, type: type, accuracy: accuracy, reaction_time_ms: rt });
+        }
+
+        function renderPlot(trialData) {
+            const validData = trialData.filter(t => Number.isFinite(t.reaction_time_ms) && t.reaction_time_ms > 0);
+            const plotContainer = document.getElementById('plot-container');
+            const plotSummary = document.getElementById('plot-summary');
+            const plotSvg = document.getElementById('ols-plot');
+
+            if (validData.length < 3) {
+                plotSummary.textContent = 'Not enough valid trials for a regression plot.';
+                plotContainer.style.display = 'block';
+                plotSvg.innerHTML = '';
+                return;
+            }
+
+            const xs = validData.map((_, i) => i + 1);
+            const ys = validData.map(t => t.reaction_time_ms);
+            const xMean = xs.reduce((a, b) => a + b, 0) / xs.length;
+            const yMean = ys.reduce((a, b) => a + b, 0) / ys.length;
+            const numerator = xs.reduce((sum, x, i) => sum + (x - xMean) * (ys[i] - yMean), 0);
+            const denominator = xs.reduce((sum, x) => sum + (x - xMean) * (x - xMean), 0);
+            const slope = numerator / denominator;
+            const intercept = yMean - slope * xMean;
+
+            const predictions = xs.map(x => intercept + slope * x);
+            const ssRes = ys.reduce((sum, y, i) => sum + (y - predictions[i]) ** 2, 0);
+            const ssTot = ys.reduce((sum, y) => sum + (y - yMean) ** 2, 0);
+            const rSquared = 1 - ssRes / ssTot;
+
+            const width = 700;
+            const height = 400;
+            const margin = 60;
+            const minX = Math.min(...xs);
+            const maxX = Math.max(...xs);
+            const minY = Math.min(...ys);
+            const maxY = Math.max(...ys);
+            const padX = Math.max(1, (maxX - minX) * 0.15);
+            const padY = Math.max(10, (maxY - minY) * 0.15);
+            const plotMinX = minX - padX;
+            const plotMaxX = maxX + padX;
+            const plotMinY = minY - padY;
+            const plotMaxY = maxY + padY;
+
+            const toPoint = (x, y) => {
+                const px = margin + ((x - plotMinX) / (plotMaxX - plotMinX)) * (width - 2 * margin);
+                const py = height - margin - ((y - plotMinY) / (plotMaxY - plotMinY)) * (height - 2 * margin);
+                return [px, py];
+            };
+
+            const [lineX1, lineY1] = toPoint(minX, intercept + slope * minX);
+            const [lineX2, lineY2] = toPoint(maxX, intercept + slope * maxX);
+
+            const points = validData.map((trial, i) => {
+                const [px, py] = toPoint(i + 1, trial.reaction_time_ms);
+                return `<circle cx="${px}" cy="${py}" r="4" fill="#2c3e50"></circle>`;
+            }).join('');
+
+            const svgContent = `
+                <line x1="${margin}" y1="${height - margin}" x2="${width - margin}" y2="${height - margin}" stroke="#333" stroke-width="1.5"></line>
+                <line x1="${margin}" y1="${margin}" x2="${margin}" y2="${height - margin}" stroke="#333" stroke-width="1.5"></line>
+                <line x1="${lineX1}" y1="${lineY1}" x2="${lineX2}" y2="${lineY2}" stroke="#e74c3c" stroke-width="2.5"></line>
+                ${points}
+                <text x="${width / 2}" y="${height - 18}" text-anchor="middle" fill="#333" font-size="12">Trial Number</text>
+                <text x="20" y="${height / 2}" text-anchor="middle" fill="#333" font-size="12" transform="rotate(-90 20 ${height / 2})">Reaction Time (ms)</text>
+            `;
+
+            plotSummary.innerHTML = `OLS: y = ${intercept.toFixed(2)} + ${slope.toFixed(3)}x &nbsp;&nbsp; R² = ${rSquared.toFixed(3)}`;
+            plotSvg.innerHTML = svgContent;
+            plotContainer.style.display = 'block';
+        }
+
+        function endTask() {
+            stimulusElement.style.display = 'none';
+            alert('Task complete! Downloading your spreadsheet data now.');
+            
+            // Convert JavaScript object data array directly into a downloadable CSV string
+            let csvContent = "data:text/csv;charset=utf-8,Trial,Trial_Type,Accuracy,Reaction_Time_MS\n" 
+                + trials.map(t => `${t.trial},${t.type},${t.accuracy},${t.reaction_time_ms}`).join("\n");
+            
+            let encodedUri = encodeURI(csvContent);
+            let link = document.createElement("a");
+            link.setAttribute("href", encodedUri);
+            link.setAttribute("download", "nogo_task_raw_data.csv");
+            document.body.appendChild(link);
+            link.click();
+            
+            renderPlot(trials);
+            startButton.style.display = 'inline-block';
+        }
+    </script>
+</body>
+</html>
